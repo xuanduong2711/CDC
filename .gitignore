@@ -1,0 +1,12 @@
+# Ignore everything by default
+*
+!*/
+venv/*
+# Keep only specific file types and directories
+!.gitignore
+!README.md
+!docker-compose.yaml
+!Dockerfile
+!*.py
+!*.sql
+
