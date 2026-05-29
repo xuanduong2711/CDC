@@ -1,12 +1,23 @@
 # Kafka topic and Debezium connector setup for CDC
 import json
 import logging
+import os
 from typing import Dict, Optional
 
 import requests
 from kafka.admin import KafkaAdminClient, NewTopic
 from kafka.errors import TopicAlreadyExistsError
-from pyspark.sql.types import *
+from pyspark.sql.types import (
+    BooleanType,
+    DateType,
+    DoubleType,
+    IntegerType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
 from config.kafka_config import KafkaConfigManager
 from databases.mysql_connect import MySQLConnect
@@ -23,7 +34,6 @@ __all__ = [
 ]
 
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -52,7 +62,13 @@ class KafkaCDCManager:
         logger.info("Checking Kafka Topics: %s", topics)
         admin_client = None
         try:
-            admin_client = KafkaAdminClient(bootstrap_servers=kafka_broker, request_timeout_ms=10000)
+            # Configurable timeouts and retries
+            request_timeout_ms = int(os.getenv("KAFKA_REQUEST_TIMEOUT_MS", "30000"))
+            admin_client = KafkaAdminClient(
+                bootstrap_servers=kafka_broker, 
+                request_timeout_ms=request_timeout_ms,
+                connections_max_idle_ms=int(os.getenv("KAFKA_CONNECTIONS_MAX_IDLE_MS", "540000"))
+            )
             
             # Get existing topics
             existing_topics = admin_client.list_topics()
@@ -65,16 +81,25 @@ class KafkaCDCManager:
                 logger.info("All %d configured topics already exist", len(topics))
                 return True
             
-            # Create missing topics using config parameters
+            # Create missing topics with optimized configuration
             topic_params = self.config_mgr.get_topic_creation_params()
             new_topics = [
                 NewTopic(
                     name=topic,
                     num_partitions=topic_params["num_partitions"],
                     replication_factor=topic_params["replication_factor"],
+                    topic_configs={
+                        "compression.type": topic_params["compression_type"],
+                        "retention.ms": str(topic_params["retention_ms"]),
+                        "cleanup.policy": topic_params["cleanup_policy"],
+                        "min.insync.replicas": str(topic_params["min_insync_replicas"]),
+                        "segment.ms": os.getenv("KAFKA_SEGMENT_MS", "86400000"),  # 1 day
+                        "flush.ms": os.getenv("KAFKA_FLUSH_MS", "9223372036854775807"),  # Don't force flush
+                    }
                 )
                 for topic in topics_to_create
             ]
+            
             admin_client.create_topics(new_topics=new_topics, validate_only=False)
             
             logger.info("Created %d new topics: %s", len(topics_to_create), topics_to_create)
@@ -184,7 +209,11 @@ class KafkaCDCManager:
         
         admin_client = None
         try:
-            admin_client = KafkaAdminClient(bootstrap_servers=kafka_broker, request_timeout_ms=10000)
+            request_timeout_ms = int(os.getenv("KAFKA_REQUEST_TIMEOUT_MS", "30000"))
+            admin_client = KafkaAdminClient(
+                bootstrap_servers=kafka_broker, 
+                request_timeout_ms=request_timeout_ms
+            )
             existing_topics = admin_client.list_topics()
             
             # Create topics that don't exist
@@ -196,6 +225,14 @@ class KafkaCDCManager:
                         name=topic,
                         num_partitions=topic_params["num_partitions"],
                         replication_factor=topic_params["replication_factor"],
+                        topic_configs={
+                            "compression.type": topic_params["compression_type"],
+                            "retention.ms": str(topic_params["retention_ms"]),
+                            "cleanup.policy": topic_params["cleanup_policy"],
+                            "min.insync.replicas": str(topic_params["min_insync_replicas"]),
+                            "segment.ms": os.getenv("KAFKA_SEGMENT_MS", "86400000"),
+                            "flush.ms": os.getenv("KAFKA_FLUSH_MS", "9223372036854775807"),
+                        }
                     )
                     for topic in topics_to_create
                 ]
@@ -289,14 +326,14 @@ class KafkaCDCManager:
         # Handle types with length/precision specifications
         if "varchar" in mysql_type_lower or "char" in mysql_type_lower or "text" in mysql_type_lower:
             return StringType()
-        elif "int" in mysql_type_lower:
-            return IntegerType()
-        elif "bigint" in mysql_type_lower:
-            return LongType()
-        elif "float" in mysql_type_lower or "double" in mysql_type_lower or "decimal" in mysql_type_lower:
-            return DoubleType()
         elif "bool" in mysql_type_lower or "bit" in mysql_type_lower:
             return BooleanType()
+        elif "bigint" in mysql_type_lower:
+            return LongType()
+        elif "int" in mysql_type_lower:
+            return IntegerType()
+        elif "float" in mysql_type_lower or "double" in mysql_type_lower or "decimal" in mysql_type_lower:
+            return DoubleType()
         elif "datetime" in mysql_type_lower or "timestamp" in mysql_type_lower:
             return TimestampType()
         elif "date" in mysql_type_lower:

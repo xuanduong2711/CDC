@@ -1,126 +1,101 @@
-# CDC (Change Data Capture)
+# CDC (Change Data Capture) Pipeline
 
-Real-time data pipeline: **MySQL → Debezium → Kafka → Spark Streaming → MongoDB**
-
-## Architecture
-
+```mermaid
+flowchart LR
+    F[GitHub Archive] --> A[MySQL]
+    A --> B[Debezium]
+    B --> C[Kafka]
+    C --> D[Spark Streaming]
+    D --> E[MongoDB]
 ```
-MySQL → Debezium → Kafka → Spark Streaming → MongoDB
+
+## Overview
+
+Python framework capturing MySQL database changes via Debezium/Kafka, processing with Spark Structured Streaming, and sinking to MongoDB.
+
+## Prerequisites
+
+- Docker & Docker Compose
+- Python 3.12+
+- Java 11+
+
+## Quick Start
+
+```bash
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+python run_cdc.py
 ```
-
-## Features
-
-- Real-time CDC capture from MySQL using Debezium
-- Kafka message streaming with Debezium CDC format
-- Spark Structured Streaming for processing
-- Bulk MongoDB operations for high throughput
-- Support for multiple tables
-- Dynamic schema detection from MySQL
-- Centralized configuration via `.env`
 
 ## Project Structure
 
 ```
-CDC/
-├── config/              # Configuration files
-│   ├── database_config.py
-│   ├── kafka_config.py
-│   └── spark_config.py
-├── databases/           # Database connectors
-│   ├── mysql_connect.py
-│   └── mongodb_connect.py
 ├── src/
-│   ├── kafka/           # Kafka producers/consumers
-│   │   ├── debezium_cdc.py
-│   │   └── kafka_create_topic.py
-│   └── spark/           # Spark processing
-│       ├── main.py
-│       └── spark_read_kafka.py
-├── data/                # Data files & checkpoints
-├── docker-compose.yaml  # Docker services
-└── .env                 # Environment variables
+│   ├── cdc_runner.py          # Main entry point
+│   ├── kafka/                 # Kafka & Debezium components
+│   │   ├── debezium_cdc.py    # CDC event consumer & validator
+│   │   ├── kafka_create_topic.py  # Topic & connector management
+│   │   ├── kafka_downstream.py    # Downstream processor
+│   │   └── kafka_validate.py      # Message validation
+│   ├── spark/                 # Spark processing components
+│   │   ├── bootstrap_load.py      # One-time data load
+│   │   ├── spark_read_kafka.py    # Spark Streaming consumer
+│   │   ├── spark_transformation.py # Data transformation
+│   │   ├── spark_write_mysql.py   # MySQL JDBC writer
+│   │   └── stream_processor.py    # Continuous stream runner
+│   └── sql/
+│       └── schema.sql         # MySQL schema definitions
+├── config/                    # Configuration modules
+├── databases/                 # Database connection pools
+├── data/                      # GitHub Archive data files
+├── tests/                     # Unit tests
+└── docker-compose.yaml        # Infrastructure services
 ```
 
-## Quick Start
+## Components
 
-### 1. Configure Environment
+### Bootstrap
+Loads GitHub Archive data into MySQL, creates Kafka topics, and registers Debezium connector.
+- `bootstrap_load.py` — orchestrates full bootstrap pipeline
+- `spark_transformation.py` — parses & transforms GitHub events into 5 MySQL tables
+- `kafka_create_topic.py` — creates topics with configurable partitions/retention
 
-Edit `.env`:
-```env
-MYSQL_HOST=localhost
-MYSQL_PORT=3306
-MYSQL_USER=root
-MYSQL_PASSWORD=secret
-MYSQL_DATABASE=cdc_db
+### Streaming
+Continuous CDC stream from Kafka to MongoDB via Spark Structured Streaming.
+- `stream_processor.py` — validates Java, waits for Kafka topics, starts stream
+- `spark_read_kafka.py` — debezium consumer with micro-batch processing, DLQ, retry logic
 
-MONGO_URI=mongodb://localhost:27017
-MONGO_DATABASE=cdc_db
+### Validation
+- `kafka_validate.py` — message structure, operation type, duplicate detection
+- `debezium_cdc.py` — data validation against MySQL column types
 
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092
-CHECKPOINT_LOCATION=data/checkpoints/kafka_to_spark
-```
+## Docker Services
 
-### 2. Start Services
+| Service | Image | Port |
+|---|---|---|
+| Kafka | confluentinc/cp-kafka:7.5.0 | 9092, 29092 |
+| Debezium Connect | debezium/connect:2.5 | 8083 |
+| MySQL | mysql:8.0 | 3306 |
+| MongoDB | mongo:7.0 | 27017 |
+| Kafka UI | provectuslabs/kafka-ui | 8080 |
+| Mongo Express | mongo-express | 8081 |
+| phpMyAdmin | phpmyadmin | 8082 |
 
-```bash
-docker-compose up -d
-```
+## Data Source
 
-### 3. Run CDC Pipeline
-
-```python
-from src.spark.main import CDCServer
-
-server = CDCServer()
-server.start()
-```
+GitHub Archive events from 2015-03-01 (~10K events):
+PushEvent, IssuesEvent, IssueCommentEvent, CreateEvent, PullRequestEvent, WatchEvent, ForkEvent, DeleteEvent, GollumEvent, MemberEvent, PublicEvent, WatchEvent
 
 ## Configuration
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MYSQL_HOST` | MySQL host | localhost |
-| `MYSQL_PORT` | MySQL port | 3306 |
-| `MYSQL_USER` | MySQL user | root |
-| `MYSQL_PASSWORD` | MySQL password | - |
-| `MYSQL_DATABASE` | MySQL database | - |
-| `MONGO_URI` | MongoDB connection URI | - |
-| `MONGO_DATABASE` | MongoDB database | - |
-| `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker | localhost:9092 |
-| `CHECKPOINT_LOCATION` | Spark checkpoint dir | data/checkpoints/kafka_to_spark |
+Environment variables in `.env`:
+- MySQL connection (host, port, credentials)
+- MongoDB URI & database
+- Kafka bootstrap servers & topic prefix
+- Connection pool sizes & timeouts
 
-## Key Components
+## Testing
 
-### Kafka Debezium CDC
-- Captures MySQL row-level changes
-- Outputs to Kafka topics: `{prefix}.{database}.{table}`
-
-### Spark Streaming
-- Reads from Kafka topics
-- Parses Debezium CDC format (`payload.after`, `payload.before`, `payload.op`)
-- Supports operations: `c` (create), `u` (update), `d` (delete)
-- Bulk writes to MongoDB collections
-
-### Bulk Operations
-- `InsertOne`, `UpdateOne`, `DeleteOne` for MongoDB
-- Grouped by collection for efficient batching
-- Ordered=false for parallel execution
-
-## Performance
-
-- Uses `json.loads()` directly (~0.8ms vs 50ms for Spark DataFrame parsing)
-- Bulk MongoDB operations
-- 100ms trigger interval
-- Backpressure enabled
-
-## UI URLs
-
-Access the management interfaces for each service:
-
-| Service | URL | Description |
-|---------|-----|-------------|
-| **Kafka UI** | http://localhost:8080 | Monitor Kafka brokers, topics, and messages |
-| **MongoDB Compass** | mongodb://localhost:27017 | Visual MongoDB database client |
-| **MySQL Workbench** | localhost:3306 | MySQL database management |
-| **phpMyAdmin** | http://localhost:8081 | Web-based MySQL management |
-| **Debezium Health** | http://localhost:8083 | Debezium REST API and connector status |
+```bash
+pytest tests/
+```

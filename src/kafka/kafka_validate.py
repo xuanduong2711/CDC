@@ -1,14 +1,14 @@
-"""Validation functions for CDC messages"""
+"""Validation functions for normalized CDC messages."""
 import logging
-from typing import Dict, List, Tuple, Set
 from collections import defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 
 class CDCMessageValidator:
-    VALID_OPERATIONS = {'c', 'r', 'u', 'd', 'create', 'read', 'update', 'delete'}
-    REQUIRED_FIELDS = ['op', 'source', 'ts_ms']
+    VALID_OPERATIONS = {'c', 'r', 'u', 'd', 'create', 'insert', 'read', 'update', 'delete'}
+    REQUIRED_FIELDS = ['op', 'source']
     REQUIRED_SOURCE_FIELDS = ['version', 'connector', 'name', 'ts_ms']
     
     def __init__(self) -> None:
@@ -37,18 +37,30 @@ class CDCMessageValidator:
     
     def validate_operation(self, op: str) -> Tuple[bool, str]:
         if op not in self.VALID_OPERATIONS:
+            self.invalid_op_count += 1
             return False, f"Invalid operation: {op}"
         return True, ""
+
+    @staticmethod
+    def _message_timestamp(message: Dict[str, Any]) -> Optional[Any]:
+        if message.get('timestamp') is not None:
+            return message['timestamp']
+        if message.get('ts_ms') is not None:
+            return message['ts_ms']
+        source = message.get('source', {})
+        if isinstance(source, dict):
+            return source.get('ts_ms')
+        return None
     
     def check_duplicate(self, message: Dict) -> bool:
         source = message.get('source', {})
         table = source.get('table', '')
-        ts_ms = message.get('ts_ms', 0)
-        key = f"{table}:{ts_ms}"
+        timestamp = self._message_timestamp(message)
+        key = f"{table}:{timestamp}"
         
         if key in self.seen_keys:
             self.duplicate_count += 1
-            logger.warning(f"Duplicate detected: {key}")
+            logger.warning("Duplicate detected: %s", key)
             return True
         
         self.seen_keys.add(key)

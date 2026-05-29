@@ -139,10 +139,18 @@ class KafkaConfigManager:
         }
 
     def _debezium_connector_metadata(self) -> dict:
-        """Debezium connector class and task settings"""
+        """Debezium connector class and task settings with CDC optimizations"""
         return {
             "connector.class": "io.debezium.connector.mysql.MySqlConnector",
-            "tasks.max": "1",
+            "tasks.max": os.getenv("DEBEZIUM_TASKS_MAX", "1"),
+            # CDC-specific optimizations
+            "snapshot.mode": os.getenv("DEBEZIUM_SNAPSHOT_MODE", "initial"),
+            "snapshot.locking.mode": os.getenv("DEBEZIUM_SNAPSHOT_LOCKING", "minimal"),
+            "incremental.snapshot.enabled": os.getenv("DEBEZIUM_INCREMENTAL_SNAPSHOT", "false"),
+            "poll.interval.ms": int(os.getenv("DEBEZIUM_POLL_INTERVAL_MS", "1000")),
+            "batch.size": int(os.getenv("DEBEZIUM_BATCH_SIZE", "2048")),
+            "heartbeat.interval.ms": int(os.getenv("DEBEZIUM_HEARTBEAT_INTERVAL", "0")),
+            "heartbeat.action.query": os.getenv("DEBEZIUM_HEARTBEAT_QUERY", "SELECT 1"),
         }
 
     def _debezium_database_config(self, cfg: dict) -> dict:
@@ -167,14 +175,23 @@ class KafkaConfigManager:
         }
 
     def get_topic_creation_params(self) -> dict:
-        """Get topic creation parameters (num_partitions and replication_factor)
+        """Get topic creation parameters from environment or defaults
         
-        Returns:
-            dict: Topic creation parameters with keys 'num_partitions' and 'replication_factor'
+        Environment variables:
+        - KAFKA_NUM_PARTITIONS: Number of partitions (default: 10)
+        - KAFKA_REPLICATION_FACTOR: Replication factor (default: 3)
+        - KAFKA_MIN_INSYNC_REPLICAS: Minimum in-sync replicas for writes (default: 2)
+        - KAFKA_RETENTION_MS: Message retention in ms (default: 604800000 = 7 days)
+        - KAFKA_COMPRESSION_TYPE: Compression codec (default: snappy)
+        - KAFKA_CLEANUP_POLICY: Log cleanup policy (default: delete)
         """
         return {
-            "num_partitions": 10,
-            "replication_factor": 3,
+            "num_partitions": int(os.getenv("KAFKA_NUM_PARTITIONS", "10")),
+            "replication_factor": int(os.getenv("KAFKA_REPLICATION_FACTOR", "3")),
+            "min_insync_replicas": int(os.getenv("KAFKA_MIN_INSYNC_REPLICAS", "2")),
+            "retention_ms": int(os.getenv("KAFKA_RETENTION_MS", "604800000")),  # 7 days
+            "compression_type": os.getenv("KAFKA_COMPRESSION_TYPE", "snappy"),
+            "cleanup_policy": os.getenv("KAFKA_CLEANUP_POLICY", "delete"),
         }
 
 

@@ -2,6 +2,9 @@
 *
 !*/
 venv/*
+.env
+.env.*
+!.env.example
 # Keep only specific file types and directories
 !.gitignore
 !README.md

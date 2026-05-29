@@ -1,3 +1,4 @@
+"""CDC consumer from Kafka"""
 import json
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -9,7 +10,6 @@ from databases.mysql_connect import MySQLConnect
 from src.kafka.kafka_create_topic import KafkaCDCManager
 
 __all__ = [
-    "BinlogValidator",
     "CDCDataValidator",
     "read_cdc_events_from_kafka",
     "get_kafka_bootstrap",
@@ -19,49 +19,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
-class BinlogValidator:
-    REQUIRED_PAYLOAD_FIELDS = ['op', 'source']
-    VALID_OPERATIONS = {'c', 'r', 'u', 'd', 'create', 'read', 'update', 'delete'}
-
-    @staticmethod
-    def validate_message_structure(message: Dict) -> Tuple[bool, str]:
-
-        if not isinstance(message, dict):
-            return False, "Message is not a dictionary"
-        if 'payload' not in message:
-            return False, "Missing 'payload' field"
-        payload = message['payload']
-
-        if not isinstance(payload, dict):
-            return False, "Payload is not a dictionary"
-        for field in BinlogValidator.REQUIRED_PAYLOAD_FIELDS:
-            if field not in payload:
-                return False, f"Missing required field '{field}'"
-        op = payload.get('op')
-
-        if op not in BinlogValidator.VALID_OPERATIONS:
-            return False, f"Invalid operation type: {op}"
-        source = payload.get('source', {})
-
-        if not isinstance(source, dict):
-            return False, "Source field is not a dictionary"
-        for field in ['version', 'connector', 'name', 'ts_ms']:
-            if field not in source:
-                return False, f"Missing required field '{field}' in source"
-        return True, ""
-
-    @staticmethod
-    def get_operation_description(op: str) -> str:
-        op_mapping = {
-            'c': 'CREATE/INSERT', 'r': 'READ/SNAPSHOT', 'u': 'UPDATE', 'd': 'DELETE',
-            'create': 'CREATE/INSERT', 'read': 'READ/SNAPSHOT',
-            'update': 'UPDATE', 'delete': 'DELETE'
-        }
-        return op_mapping.get(op, f'UNKNOWN({op})')
-
-
 class CDCDataValidator:
-    
     def __init__(self, mysql_config: Dict) -> None:
         self.mysql_config = mysql_config
         self._schema_cache: Dict[str, Dict[str, str]] = {}
@@ -104,19 +62,14 @@ class CDCDataValidator:
     def _validate_value(self, value: Any, col_type: str) -> bool:
         if value is None:
             return True
-        
         if col_type.startswith('int') or col_type in ('bigint', 'smallint', 'tinyint'):
             return isinstance(value, int)
-        
         if col_type.startswith('decimal') or col_type in ('float', 'double'):
             return isinstance(value, (int, float))
-        
         if col_type.startswith('varchar') or col_type.startswith('char') or col_type == 'text':
             return isinstance(value, str)
-        
         if col_type in ('datetime', 'timestamp'):
             return isinstance(value, (str, int))
-        
         if col_type == 'json':
             return isinstance(value, (str, dict, list))
         return True
@@ -128,7 +81,6 @@ def read_cdc_events_from_kafka(
     message_handler: Callable[[Dict], None],
     auto_offset_reset: str = "latest",
     max_poll_records: int = 100,
-    validate_binlog: bool = True,
     validate_data: bool = False
 ) -> Dict:
     logger.info("Creating Kafka consumer for topic: %s", topic_name)
@@ -144,7 +96,6 @@ def read_cdc_events_from_kafka(
     )
     
     stats: Dict = {'total': 0, 'valid': 0, 'invalid': 0, 'errors': []}
-    binlog_validator = BinlogValidator()
     data_validator: Optional[CDCDataValidator] = None
     
     if validate_data:
@@ -158,15 +109,6 @@ def read_cdc_events_from_kafka(
                 stats['total'] += 1
                 debezium_event = message.value
                 
-                # Validate message structure if requested
-                if validate_binlog:
-                    is_valid, error = binlog_validator.validate_message_structure(debezium_event)
-                    if not is_valid:
-                        stats['invalid'] += 1
-                        stats['errors'].append(f"Binlog: {error}")
-                        continue
-                
-                # Extract CDC data from payload
                 if 'payload' not in debezium_event:
                     stats['invalid'] += 1
                     stats['errors'].append("Missing payload")
@@ -181,7 +123,6 @@ def read_cdc_events_from_kafka(
                     'timestamp': payload.get('ts_ms')
                 }
                 
-                # Validate data against schema if requested
                 if validate_data and data_validator:
                     table_name = cdc_data.get('source', {}).get('table', '')
                     if table_name:
@@ -191,19 +132,16 @@ def read_cdc_events_from_kafka(
                             stats['errors'].append(f"Data: {errors}")
                             continue
                 
-                # Process valid message
                 message_handler(cdc_data)
                 stats['valid'] += 1
                 
             except json.JSONDecodeError as e:
                 stats['invalid'] += 1
-                error_msg = f"JSON decode error: {e}"
-                stats['errors'].append(error_msg)
+                stats['errors'].append(f"JSON decode error: {e}")
                 logger.warning("Failed to decode message: %s", e)
             except Exception as e:
                 stats['invalid'] += 1
-                error_msg = f"Message processing error: {str(e)}"
-                stats['errors'].append(error_msg)
+                stats['errors'].append(f"Message processing error: {str(e)}")
                 logger.error("Error processing message: %s", e, exc_info=True)
                 
     except KeyboardInterrupt:
@@ -213,10 +151,7 @@ def read_cdc_events_from_kafka(
         raise
     finally:
         consumer.close()
-        logger.info(
-            "Kafka consumer closed. Stats: %d total, %d valid, %d invalid",
-            stats['total'], stats['valid'], stats['invalid']
-        )
+        logger.info("Kafka consumer closed. Stats: %d total, %d valid, %d invalid", stats['total'], stats['valid'], stats['invalid'])
     
     return stats
 
@@ -232,15 +167,12 @@ def get_target_topics() -> List[str]:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s | %(levelname)-8s | %(name)s | %(message)s'
-    )
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)-8s | %(message)s')
     
     def sample_handler(cdc_data: Dict) -> None:
         op = cdc_data.get('op', 'unknown')
         table = cdc_data.get('source', {}).get('table', 'unknown')
-        print(f"[{BinlogValidator.get_operation_description(op)}] {table}")
+        print(f"[{op}] {table}")
     
     try:
         bootstrap = get_kafka_bootstrap()
@@ -255,14 +187,10 @@ if __name__ == "__main__":
             bootstrap_servers=bootstrap,
             topic_name=topics[0],
             message_handler=sample_handler,
-            validate_binlog=True,
             validate_data=False
         )
         
-        logger.info(
-            "Consumer finished. Processed %d messages: %d valid, %d invalid",
-            stats['total'], stats['valid'], stats['invalid']
-        )
+        logger.info("Consumer finished. Processed %d messages: %d valid, %d invalid", stats['total'], stats['valid'], stats['invalid'])
         if stats['errors']:
             logger.info("First 5 errors: %s", stats['errors'][:5])
             
